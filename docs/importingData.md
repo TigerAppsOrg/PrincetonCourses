@@ -9,6 +9,15 @@ The workflow is the usual production path because it loads the required secrets 
 
 ## Important Notes
 
+- Course details now use the authenticated OIT `student-app` API with
+  `CONSUMER_KEY` and `CONSUMER_SECRET`. Distribution and grading imports no longer
+  depend on scraping a registrar front-end token. `REGISTRAR_FE_API_TOKEN` is
+  still an optional fallback when OIT details fail.
+- To repair missing distributions without reimporting courses, sections, or
+  evaluations, run `node importers/backfillDistributions.js 1274` for a dry run.
+  Apply with `node importers/backfillDistributions.js 1274 --apply --backup /secure/path/distributions-before.json`.
+  All upstream lookups must succeed before any write; the backup records the
+  previous and proposed values, and concurrent changes are not overwritten.
 - The current workflow UI does **not** have a dry-run mode.
 - If `Run course import (OIT + registrar details)` is enabled in GitHub Actions, it will write to the real database.
 - The current no-argument course importer imports the **newest term only**. It does **not** import all historical semesters.
