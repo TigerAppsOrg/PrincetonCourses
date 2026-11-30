@@ -245,8 +245,10 @@ router.use('/:query', function (req, res) {
   const courseFindQuery = courseModel
     .find(courseQuery, courseProjection)
     .setOptions({_skipAutoPopulate: true})
-    .limit(COURSE_LIMIT)
     .maxTimeMS(7000)
+  // A semester is a bounded catalog. Returning only its first 150 entries
+  // silently hid everything after Dance, with no pagination in the client.
+  if (!courseQuery.hasOwnProperty('semester')) courseFindQuery.limit(COURSE_LIMIT)
   promises.push(courseFindQuery.exec())
   promiseNames.push('courses')
 

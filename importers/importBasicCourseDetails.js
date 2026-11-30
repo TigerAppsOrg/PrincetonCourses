@@ -9,6 +9,7 @@ const log = require('loglevel')
 const cheerio = require('cheerio')
 const mongoose = require('mongoose')
 const spawn = require('child_process').spawn
+const { createStudentAppClient } = require('./studentAppClient')
 
 // Set the level of the logger to the first command line argument
 // Valid values: "trace", "debug", "info", "warn", "error"
@@ -74,6 +75,7 @@ const createThrottle = function (maxRequests) {
 }
 
 const throttledFetch = createThrottle(5)
+const studentApp = createStudentAppClient({ fetchImpl: throttledFetch })
 
 // A function that takes a query string for the OIT's Course Offerings API and return to the
 // external callback junction a JSON object of the response data.
@@ -115,9 +117,9 @@ var importDataFromRegistrar = async function (data) {
     await importTerm(term)
   }
 
-  console.log('All courses successfully processed. Registrar enrichment: %d enriched, %d saved from OIT data only.', enrichedCount, unenrichedCount)
+  console.log('All courses successfully processed. Course details: %d enriched, %d saved from OIT data only.', enrichedCount, unenrichedCount)
   if (unenrichedCount > 0 && enrichedCount === 0) {
-    console.warn('No course received registrar enrichment this run. Provide a valid REGISTRAR_FE_API_TOKEN (from a browser session on registrar.princeton.edu/course-offerings) and re-run to fill grading, reserved seats, prerequisites, and reading lists.')
+    console.warn('No course received registrar enrichment this run. Check CONSUMER_KEY/CONSUMER_SECRET and OIT API availability, then re-run to fill distributions, grading, reserved seats, prerequisites, and reading lists.')
   }
 
   try {
@@ -179,10 +181,8 @@ var decodeEscapedCharacters = function (html) {
   return cheerio.load('<div>' + cheerio.load('<div>' + html + '</div>').text() + '</div>').text()
 }
 
-// Enrich courseData in place with registrar front-end API details.
-// Returns true when enrichment succeeded, false otherwise (the caller still
-// saves the course from OIT data either way).
-var enrichCourseFromRegistrar = async function (semester, courseData) {
+// Optional fallback for credentials subscribed to the legacy registrar API.
+var fetchLegacyRegistrarDetails = async function (semester, courseData) {
   const requestUrl = `https://api.princeton.edu/registrar/course-offerings/course-details?term=${semester._id}&course_id=${courseData.course_id}`
   const requestHeaders = {
     Pragma: 'no-cache',
@@ -228,7 +228,21 @@ var enrichCourseFromRegistrar = async function (semester, courseData) {
     return false
   }
 
-  let frontEndApiCourseDetails = detailsArr[0]
+  return detailsArr[0]
+}
+
+// Populate metadata from authenticated OIT details, with an optional legacy fallback.
+var enrichCourseFromRegistrar = async function (semester, courseData) {
+  let frontEndApiCourseDetails
+  try {
+    frontEndApiCourseDetails = await studentApp.courseDetails(semester._id, courseData.course_id)
+  } catch (error) {
+    console.warn(`OIT details unavailable for ${courseData.course_id}: ${error.message}`)
+    if (registrarFrontEndAPIToken && !registrarTokenRejected) {
+      frontEndApiCourseDetails = await fetchLegacyRegistrarDetails(semester, courseData)
+    }
+  }
+  if (!frontEndApiCourseDetails) return false
 
   // Grading Basis
   switch (frontEndApiCourseDetails.grading_basis) {
@@ -279,7 +293,7 @@ var enrichCourseFromRegistrar = async function (semester, courseData) {
   }
 
   // Get reserved seats
-  if (frontEndApiCourseDetails.seat_reservations.seat_reservation) {
+  if (Array.isArray(frontEndApiCourseDetails.seat_reservations?.seat_reservation)) {
     courseData.reservedSeats = frontEndApiCourseDetails.seat_reservations.seat_reservation.map(function (reservation) {
       return `${reservation.description} ${reservation.enrl_cap}`
     })
@@ -334,18 +348,14 @@ var importCourse = async function (semester, subjectCode, courseData) {
     courseData.detail.description = decodeEscapedCharacters(courseData.detail.description)
   }
 
-  if (registrarFrontEndAPIToken && !registrarTokenRejected) {
-    try {
-      if (await enrichCourseFromRegistrar(semester, courseData)) {
-        enrichedCount++
-      } else {
-        unenrichedCount++
-      }
-    } catch (error) {
-      console.warn(`Registrar enrichment threw for ${courseData.course_id}: ${error.message}`)
+  try {
+    if (await enrichCourseFromRegistrar(semester, courseData)) {
+      enrichedCount++
+    } else {
       unenrichedCount++
     }
-  } else {
+  } catch (error) {
+    console.warn(`Registrar enrichment threw for ${courseData.course_id}: ${error.message}`)
     unenrichedCount++
   }
 
@@ -411,14 +421,21 @@ const getRegistrarFrontEndAPIToken = async function () {
   return token
 }
 
-console.log("Acquiring API token for the registrar's website front-end API")
-getRegistrarFrontEndAPIToken().then(function (apiToken) {
-  console.log('Got registrarFrontEndAPIToken')
-  registrarFrontEndAPIToken = apiToken
-  // Only start loading courses after token is available to avoid undefined header usage
+if (process.env.CONSUMER_KEY && process.env.CONSUMER_SECRET) {
+  registrarFrontEndAPIToken = process.env.REGISTRAR_FE_API_TOKEN || null
+  console.log('Using authenticated OIT student-app course details')
   loadCoursesFromRegistrar(queryString, importDataFromRegistrar)
-}).catch(function (error) {
-  console.warn('Could not acquire registrarFrontEndAPIToken (%s). Courses will be imported from OIT data without registrar enrichment (grading, reserved seats, prerequisites, reading list). Set REGISTRAR_FE_API_TOKEN to restore enrichment.', error.message)
-  registrarFrontEndAPIToken = null
-  loadCoursesFromRegistrar(queryString, importDataFromRegistrar)
-})
+} else {
+  console.log("Acquiring API token for the registrar's website front-end API")
+  getRegistrarFrontEndAPIToken().then(function (apiToken) {
+    console.log('Got registrarFrontEndAPIToken')
+    registrarFrontEndAPIToken = apiToken
+    // Only start loading courses after token is available to avoid undefined header usage
+    loadCoursesFromRegistrar(queryString, importDataFromRegistrar)
+  }).catch(function (error) {
+    console.warn('Could not acquire registrarFrontEndAPIToken (%s). Courses will be imported from OIT data without registrar enrichment (grading, reserved seats, prerequisites, reading list). Set REGISTRAR_FE_API_TOKEN to restore enrichment.', error.message)
+    registrarFrontEndAPIToken = null
+    loadCoursesFromRegistrar(queryString, importDataFromRegistrar)
+  })
+
+}
