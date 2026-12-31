@@ -30,4 +30,8 @@ module.exports.chatbotAPIKey = process.env.CHATBOT_API_KEY
 
 // Ask Gateway (AI chat)
 module.exports.askGatewayURL = process.env.ASK_GATEWAY_URL || 'http://localhost:8010'
+// Required: the gateway refuses callers without it. Same value as its ASK_GATEWAY_API_TOKEN.
 module.exports.askGatewayToken = process.env.ASK_GATEWAY_TOKEN || ''
+if (!module.exports.askGatewayToken) {
+  console.log("No ASK_GATEWAY_TOKEN has been set in this app's config file. AI chat will not work.")
+}
