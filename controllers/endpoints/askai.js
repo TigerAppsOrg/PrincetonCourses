@@ -2,6 +2,24 @@ let express = require('express')
 let router = express.Router()
 let config = require('../config')
 
+// The gateway trusts the netid we send, because we hold its token and take the
+// netid from the signed-in session, never from the browser's request.
+function gatewayHeaders (extra) {
+  return { ...extra, Authorization: 'Bearer ' + config.askGatewayToken }
+}
+
+// The gateway refusing this app is our misconfiguration. Passing its status on
+// would tell the student that they need to sign in.
+function gatewayRefused (upstream) {
+  if (upstream.status !== 401 && upstream.status !== 503) return false
+  console.error('Ask Gateway refused the request (' + upstream.status + '): check ASK_GATEWAY_TOKEN')
+  return true
+}
+
+function unavailable (res) {
+  return res.status(502).json({ error: 'AI chat is unavailable right now' })
+}
+
 router.post('/stream', async function (req, res) {
   let user = res.locals.user
   if (!user) {
@@ -14,14 +32,11 @@ router.post('/stream', async function (req, res) {
   }
 
   let gatewayURL = config.askGatewayURL + '/ask/stream'
-  let headers = {
+  let headers = gatewayHeaders({
     'Content-Type': 'application/json',
-    'Accept': 'text/event-stream'
-  }
-  if (config.askGatewayToken) {
-    headers['Authorization'] = 'Bearer ' + config.askGatewayToken
-  }
-  headers['x-external-user-id'] = user._id
+    'Accept': 'text/event-stream',
+    'x-external-user-id': user._id
+  })
 
   let body = { messages }
   if (conversationId) body.conversationId = conversationId
@@ -37,6 +52,7 @@ router.post('/stream', async function (req, res) {
       body: JSON.stringify(body)
     })
 
+    if (gatewayRefused(upstream)) return unavailable(res)
     if (!upstream.ok) {
       let errText = ''
       try { errText = await upstream.text() } catch (_) {}
@@ -89,11 +105,9 @@ router.get('/conversations', async function (req, res) {
   if (!user) return res.status(401).json({ error: 'Authentication required' })
 
   let url = config.askGatewayURL + '/ask/conversations?netid=' + encodeURIComponent(user._id)
-  let headers = {}
-  if (config.askGatewayToken) headers['Authorization'] = 'Bearer ' + config.askGatewayToken
-
   try {
-    let upstream = await fetch(url, { headers })
+    let upstream = await fetch(url, { headers: gatewayHeaders() })
+    if (gatewayRefused(upstream) || !upstream.ok) return unavailable(res)
     let data = await upstream.json()
     res.json(data)
   } catch (err) {
@@ -108,11 +122,9 @@ router.get('/conversations/:id/messages', async function (req, res) {
   if (!user) return res.status(401).json({ error: 'Authentication required' })
 
   let url = config.askGatewayURL + '/ask/conversations/' + encodeURIComponent(req.params.id) + '/messages?netid=' + encodeURIComponent(user._id)
-  let headers = {}
-  if (config.askGatewayToken) headers['Authorization'] = 'Bearer ' + config.askGatewayToken
-
   try {
-    let upstream = await fetch(url, { headers })
+    let upstream = await fetch(url, { headers: gatewayHeaders() })
+    if (gatewayRefused(upstream)) return unavailable(res)
     if (!upstream.ok) return res.status(upstream.status).json({ error: 'Not found' })
     let data = await upstream.json()
     res.json(data)
@@ -130,13 +142,9 @@ router.get('/quota', async function (req, res) {
   }
 
   let quotaURL = config.askGatewayURL + '/ask/quota?netid=' + encodeURIComponent(user._id)
-  let headers = {}
-  if (config.askGatewayToken) {
-    headers['Authorization'] = 'Bearer ' + config.askGatewayToken
-  }
-
   try {
-    let upstream = await fetch(quotaURL, { headers })
+    let upstream = await fetch(quotaURL, { headers: gatewayHeaders() })
+    if (gatewayRefused(upstream) || !upstream.ok) return unavailable(res)
     let data = await upstream.json()
     res.json(data)
   } catch (err) {
